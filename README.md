@@ -8,7 +8,7 @@ Sistema web para almacenes, despensas y comercios minoristas: punto de venta rá
 
 ```bash
 npm install
-npm run dev        # http://localhost:3000
+npm run dev        # http://localhost:3100
 # o en modo producción
 npm run build && npm start
 ```
