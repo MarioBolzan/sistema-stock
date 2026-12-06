@@ -49,8 +49,10 @@ export function dayKey(d: Date | string) {
   return `${x.getFullYear()}-${m}-${day}`;
 }
 
-export function uid(prefix = "") {
-  return prefix + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+/** Id único (UUID v4), compatible con las columnas uuid de Supabase */
+export function uid(_prefix = "") {
+  void _prefix;
+  return crypto.randomUUID();
 }
 
 /** Parseo tolerante de números en formato es-AR ("1.250,5") o en ("1250.5"). */

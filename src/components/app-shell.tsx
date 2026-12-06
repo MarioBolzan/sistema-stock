@@ -25,7 +25,7 @@ export const NAV: { href: string; label: string; icon: typeof Store; roles: Rol[
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const { user, db, logout, resetDemo } = useStore();
+  const { user, db, logout, resetDemo, modo, syncing } = useStore();
   const pathname = usePathname();
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
@@ -92,7 +92,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
           {turno && <p className="text-sidebar-foreground/70 mt-1">{turno.etiqueta} · {cajeroTurno?.nombre} · desde {fmtTime(turno.apertura)}</p>}
         </div>
-        {user.rol === "admin" && (
+        {user.rol === "admin" && modo === "demo" && (
           <button onClick={() => setConfirmReset(true)} className="text-sidebar-foreground/60 hover:text-sidebar-foreground flex cursor-pointer items-center gap-2 px-3 py-1 text-xs">
             <RotateCcw className="size-3.5" /> Restaurar datos demo
           </button>
@@ -117,12 +117,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </Button>
           <p className="truncate text-sm font-semibold">{item?.label ?? ""}</p>
           <div className="ml-auto flex items-center gap-2">
+            <span className="text-muted-foreground hidden items-center gap-1.5 text-xs md:flex" title={modo === "supabase" ? "Datos en Supabase" : "Datos guardados en este navegador"}>
+              <Circle className={cn("size-2 fill-current", modo === "demo" ? "text-amber-500" : syncing ? "animate-pulse text-sky-500" : "text-emerald-500")} />
+              {modo === "demo" ? "Modo demo" : syncing ? "Guardando…" : "Supabase"}
+            </span>
             <div className="hidden text-right leading-tight sm:block">
               <p className="text-sm font-semibold">{user.nombre}</p>
               <p className="text-muted-foreground text-xs">{user.rol === "admin" ? "Dueño / Admin" : "Cajera/o"}</p>
             </div>
             <ThemeToggle />
-            <Button variant="outline" size="sm" onClick={() => { logout(); router.replace("/login"); }}>
+            <Button variant="outline" size="sm" onClick={async () => { await logout(); router.replace("/login"); }}>
               <LogOut /> <span className="hidden sm:inline">Salir</span>
             </Button>
           </div>

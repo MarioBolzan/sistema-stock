@@ -11,12 +11,12 @@ import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { isSupabaseConfigured } from "@/lib/supabase/client";
-import { useAction } from "@/components/common";
+import { toast } from "sonner";
 
 export default function LoginPage() {
   const { db, user, login, loginAs } = useStore();
   const router = useRouter();
-  const run = useAction();
+  const [loading, setLoading] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
@@ -24,7 +24,17 @@ export default function LoginPage() {
     if (user) router.replace(user.rol === "admin" ? "/dashboard" : "/pos");
   }, [user, router]);
 
-  const go = (u?: { rol: string }) => u && router.replace(u.rol === "admin" ? "/dashboard" : "/pos");
+  const go = async (fn: () => Promise<{ rol: string }>) => {
+    setLoading(true);
+    try {
+      const u = await fn();
+      router.replace(u.rol === "admin" ? "/dashboard" : "/pos");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
     <div className="relative flex min-h-screen items-center justify-center bg-gradient-to-br from-emerald-50 via-background to-amber-50 p-4 dark:from-emerald-950/40 dark:via-background dark:to-background">
@@ -43,7 +53,7 @@ export default function LoginPage() {
           </p>
           <div className="flex flex-wrap gap-2">
             {isSupabaseConfigured ? (
-              <Badge variant="success"><Database /> Supabase configurado</Badge>
+              <Badge variant="success"><Database /> Conectado a Supabase</Badge>
             ) : (
               <Badge variant="warning"><Database /> Modo demo · datos guardados en este navegador</Badge>
             )}
@@ -59,7 +69,8 @@ export default function LoginPage() {
             <div className="grid gap-3 sm:grid-cols-2">
               <button
                 type="button"
-                onClick={() => go(run(() => loginAs("u-julio")))}
+                onClick={() => go(() => loginAs("u-julio"))}
+                disabled={loading}
                 className="hover:border-primary hover:bg-accent group flex cursor-pointer flex-col items-start gap-1 rounded-lg border p-4 text-left transition"
               >
                 <ShieldCheck className="text-primary size-6" />
@@ -68,7 +79,8 @@ export default function LoginPage() {
               </button>
               <button
                 type="button"
-                onClick={() => go(run(() => loginAs("u-sofia")))}
+                onClick={() => go(() => loginAs("u-sofia"))}
+                disabled={loading}
                 className="hover:border-primary hover:bg-accent group flex cursor-pointer flex-col items-start gap-1 rounded-lg border p-4 text-left transition"
               >
                 <ShoppingCart className="size-6 text-amber-600" />
@@ -79,7 +91,7 @@ export default function LoginPage() {
             <div className="flex items-center gap-3"><Separator className="flex-1" /><span className="text-muted-foreground text-xs">o con credenciales</span><Separator className="flex-1" /></div>
             <form
               className="grid gap-3"
-              onSubmit={(e) => { e.preventDefault(); go(run(() => login(email, password))); }}
+              onSubmit={(e) => { e.preventDefault(); go(() => login(email, password)); }}
             >
               <div className="grid gap-1.5">
                 <Label htmlFor="email">Email</Label>
@@ -89,7 +101,7 @@ export default function LoginPage() {
                 <Label htmlFor="password">Contraseña</Label>
                 <Input id="password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" required />
               </div>
-              <Button type="submit" size="lg"><LogIn /> Ingresar</Button>
+              <Button type="submit" size="lg" disabled={loading}><LogIn /> {loading ? "Ingresando…" : "Ingresar"}</Button>
             </form>
             <div className="bg-muted text-muted-foreground rounded-md p-3 text-xs leading-relaxed">
               <strong className="text-foreground">Credenciales demo</strong><br />

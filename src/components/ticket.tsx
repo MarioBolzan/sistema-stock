@@ -7,9 +7,11 @@ import { fmtMoney, fmtNum } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 
-export function TicketDialog({ venta, onClose }: { venta: Venta | null; onClose: () => void }) {
+export function TicketDialog({ venta: v0, onClose }: { venta: Venta | null; onClose: () => void }) {
   const { db } = useStore();
-  if (!venta) return null;
+  if (!v0) return null;
+  // en modo Supabase el número definitivo lo asigna la base: se toma la versión actualizada si ya llegó
+  const venta = db.ventas.find((v) => v.id === v0.id) ?? v0;
   const cajero = db.usuarios.find((u) => u.id === venta.usuario_id);
   const cliente = venta.cliente_id ? db.clientes.find((c) => c.id === venta.cliente_id) : null;
   return (

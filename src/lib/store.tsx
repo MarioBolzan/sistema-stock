@@ -6,6 +6,21 @@ import type { Categoria, Cliente, DB, MedioPago, MovimientoStock, Producto, Prov
 import { buildSeed, DB_VERSION } from "./seed";
 import { saldoCliente, turnoAbierto } from "./calc";
 import { calcPrecioVenta, redondear, round3, uid } from "./utils";
+import { toast } from "sonner";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { createClient, isSupabaseConfigured } from "./supabase/client";
+import { emptyDb, loadAll, persistDiff } from "./supabase/sync";
+
+export type Modo = "demo" | "supabase";
+export const MODO: Modo = isSupabaseConfigured ? "supabase" : "demo";
+
+/** Usuarios demo (en Supabase tienen que existir en Authentication con estas claves) */
+export const DEMO_CREDENCIALES: Record<string, { email: string; password: string }> = {
+  "u-julio": { email: "julio@donjulio.com", password: "julio123" },
+  "u-sofia": { email: "sofia@donjulio.com", password: "sofia123" },
+};
+
+type Remote = (sb: SupabaseClient) => Promise<{ reload?: boolean } | void>;
 
 const DB_KEY = "dj-pos-db";
 const SESSION_KEY = "dj-pos-session";
@@ -21,11 +36,14 @@ export interface NuevaVenta {
 interface Ctx {
   db: DB;
   ready: boolean;
+  modo: Modo;
+  /** true mientras hay escrituras pendientes de confirmar en Supabase */
+  syncing: boolean;
   user: Usuario | null;
   isAdmin: boolean;
-  login: (email: string, password: string) => Usuario;
-  loginAs: (userId: string) => Usuario;
-  logout: () => void;
+  login: (email: string, password: string) => Promise<Usuario>;
+  loginAs: (userId: string) => Promise<Usuario>;
+  logout: () => Promise<void>;
   resetDemo: () => void;
   abrirTurno: (data: { etiqueta: string; monto_inicial: number }) => Turno;
   registrarMovCaja: (data: { tipo: "INGRESO" | "EGRESO"; monto: number; motivo: string }) => void;
@@ -64,17 +82,38 @@ function loadDb(): DB {
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [db, setDb] = React.useState<DB | null>(null);
   const [userId, setUserId] = React.useState<string | null>(null);
+  const [syncing, setSyncing] = React.useState(0);
   const dbRef = React.useRef<DB | null>(null);
   const userRef = React.useRef<string | null>(null);
+  const sbRef = React.useRef<SupabaseClient | null>(null);
+  const queueRef = React.useRef<Promise<unknown>>(Promise.resolve());
+
+  const setAll = React.useCallback((d: DB, uid: string | null) => {
+    dbRef.current = d; userRef.current = uid;
+    setDb(d); setUserId(uid);
+  }, []);
+
+  /** Modo Supabase: lee el perfil del usuario logueado y trae todas las tablas */
+  const reload = React.useCallback(async () => {
+    const sb = sbRef.current!;
+    const { data: { user } } = await sb.auth.getUser();
+    if (!user) { setAll(emptyDb(), null); return; }
+    const { data: perfil, error } = await sb.from("perfiles").select("id, rol").eq("id", user.id).single();
+    if (error || !perfil) throw new Error("Tu usuario no tiene perfil en la tabla perfiles.");
+    const d = await loadAll(sb, perfil.rol);
+    setAll(d, user.id);
+  }, [setAll]);
 
   React.useEffect(() => {
+    if (MODO === "supabase") {
+      sbRef.current = createClient();
+      reload().catch((e) => { toast.error(e instanceof Error ? e.message : String(e)); setAll(emptyDb(), null); });
+      return;
+    }
     const d = loadDb();
-    dbRef.current = d;
     const s = localStorage.getItem(SESSION_KEY);
-    userRef.current = s && d.usuarios.some((u) => u.id === s) ? s : null;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setDb(d);
-    setUserId(userRef.current);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- hidratación desde localStorage (sistema externo)
+    setAll(d, s && d.usuarios.some((u) => u.id === s) ? s : null);
     const onStorage = (e: StorageEvent) => {
       if (e.key === DB_KEY && e.newValue) {
         const nd = JSON.parse(e.newValue) as DB;
@@ -83,13 +122,31 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, []);
+  }, [reload, setAll]);
 
-  const commit = React.useCallback((next: DB) => {
+  /**
+   * Aplica el nuevo estado al instante (UI optimista) y lo persiste:
+   * - demo: localStorage
+   * - supabase: escritura en cola (diff de tablas o RPC); si falla, se avisa y se recarga desde el servidor
+   */
+  const commit = React.useCallback((next: DB, remote?: Remote) => {
+    const prev = dbRef.current!;
     dbRef.current = next;
-    localStorage.setItem(DB_KEY, JSON.stringify(next));
     setDb(next);
-  }, []);
+    if (MODO === "demo") { localStorage.setItem(DB_KEY, JSON.stringify(next)); return; }
+    const sb = sbRef.current!;
+    setSyncing((n) => n + 1);
+    queueRef.current = queueRef.current
+      .then(async () => {
+        const r = remote ? await remote(sb) : await persistDiff(sb, prev, next);
+        if (r && r.reload) await reload();
+      })
+      .catch(async (e) => {
+        toast.error(`No se pudo guardar en Supabase: ${e instanceof Error ? e.message : String(e)}`);
+        await reload().catch(() => undefined);
+      })
+      .finally(() => setSyncing((n) => n - 1));
+  }, [reload]);
 
   const value = React.useMemo<Ctx | null>(() => {
     if (!db) return null;
@@ -116,24 +173,47 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setUserId(id);
     };
     const user = db.usuarios.find((u) => u.id === userId) ?? null;
+    const loginSupabase = async (email: string, password: string) => {
+      const sb = sbRef.current!;
+      const { error } = await sb.auth.signInWithPassword({ email: email.trim(), password });
+      if (error) throw new Error(error.message === "Invalid login credentials" ? "Email o contraseña incorrectos." : error.message);
+      await reload();
+      const u = dbRef.current!.usuarios.find((x) => x.id === userRef.current);
+      if (!u) throw new Error("No se pudo cargar el perfil del usuario.");
+      return u;
+    };
 
     return {
-      db, ready: true, user, isAdmin: user?.rol === "admin",
+      db, ready: true, modo: MODO, syncing: syncing > 0, user, isAdmin: user?.rol === "admin",
 
-      login(email, password) {
+      async login(email, password) {
+        if (MODO === "supabase") return loginSupabase(email, password);
         const u = dbRef.current!.usuarios.find((x) => x.email.toLowerCase() === email.trim().toLowerCase() && x.password === password);
         if (!u) throw new Error("Email o contraseña incorrectos.");
         setSession(u.id);
         return u;
       },
-      loginAs(id) {
+      async loginAs(id) {
+        if (MODO === "supabase") {
+          const c = DEMO_CREDENCIALES[id];
+          if (!c) throw new Error("Usuario demo inexistente");
+          return loginSupabase(c.email, c.password);
+        }
         const u = dbRef.current!.usuarios.find((x) => x.id === id);
         if (!u) throw new Error("Usuario inexistente");
         setSession(u.id);
         return u;
       },
-      logout() { setSession(null); },
+      async logout() {
+        if (MODO === "supabase") {
+          await sbRef.current!.auth.signOut();
+          setAll(emptyDb(), null);
+          return;
+        }
+        setSession(null);
+      },
       resetDemo() {
+        if (MODO === "supabase") throw new Error("Con Supabase conectado los datos no se pueden restaurar desde acá.");
         const seed = buildSeed();
         commit(seed);
       },
@@ -173,7 +253,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         t.efectivo_declarado = efectivo_declarado;
         t.diferencia = efectivo_declarado - esperado;
         t.observaciones = observaciones.trim();
-        commit(d);
+        commit(d, async (sb) => {
+          const { error } = await sb.rpc("cerrar_turno", { p_efectivo_declarado: efectivo_declarado, p_observaciones: t.observaciones });
+          if (error) throw new Error(error.message);
+          return { reload: true };
+        });
         return t;
       },
 
@@ -218,7 +302,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (medio_pago === "FIADO" && cliente_id) {
           d.movimientosCuenta.push({ id: uid("mc-"), cliente_id, fecha: venta.fecha, tipo: "CARGO", monto: total, descripcion: `Compra fiada - Venta #${venta.numero}`, venta_id: venta.id, medio_pago: null, usuario_id: u.id });
         }
-        commit(d);
+        commit(d, async (sb) => {
+          const { error } = await sb.rpc("registrar_venta", {
+            p_id: venta.id,
+            p_items: vItems.map((i) => ({ producto_id: i.producto_id, cantidad: i.cantidad })),
+            p_descuento: desc, p_medio: medio_pago, p_cliente: venta.cliente_id, p_pago_con: venta.pago_con,
+          });
+          if (error) throw new Error(error.message);
+          return { reload: true };
+        });
         return venta;
       },
       anularVenta(ventaId, motivo) {
@@ -404,7 +496,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         commit(d);
       },
     };
-  }, [db, userId, commit]);
+  }, [db, userId, syncing, commit, reload, setAll]);
 
   if (!value) {
     return (

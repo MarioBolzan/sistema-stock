@@ -211,8 +211,9 @@ returns numeric language sql immutable as $$
 $$;
 
 -- Registrar venta de forma atómica (valida turno, stock y límite de crédito; descuenta stock y genera Kardex)
+-- p_id: id generado por el cliente (permite mostrar el ticket al instante y reconciliar)
 -- p_items: [{"producto_id": "...", "cantidad": 0.25}, ...]
-create or replace function registrar_venta(p_items jsonb, p_descuento numeric, p_medio medio_pago, p_cliente uuid, p_pago_con numeric)
+create or replace function registrar_venta(p_id uuid, p_items jsonb, p_descuento numeric, p_medio medio_pago, p_cliente uuid, p_pago_con numeric)
 returns ventas language plpgsql security definer set search_path = public as $$
 declare
   v_turno turnos_caja; v_venta ventas; v_item jsonb; v_prod productos;
@@ -238,8 +239,8 @@ begin
     if v_saldo + v_total > v_limite then raise exception 'Supera el límite de crédito del cliente'; end if;
   end if;
 
-  insert into ventas (turno_id, usuario_id, cliente_id, subtotal, descuento, total, costo_total, medio_pago, pago_con, vuelto)
-  values (v_turno.id, auth.uid(), case when p_medio = 'FIADO' then p_cliente end, v_sub, v_sub - v_total, v_total, round(v_costo),
+  insert into ventas (id, turno_id, usuario_id, cliente_id, subtotal, descuento, total, costo_total, medio_pago, pago_con, vuelto)
+  values (coalesce(p_id, gen_random_uuid()), v_turno.id, auth.uid(), case when p_medio = 'FIADO' then p_cliente end, v_sub, v_sub - v_total, v_total, round(v_costo),
           p_medio, case when p_medio = 'EFECTIVO' then p_pago_con end,
           case when p_medio = 'EFECTIVO' and p_pago_con is not null then p_pago_con - v_total end)
   returning * into v_venta;
@@ -325,7 +326,7 @@ alter table movimientos_cuenta enable row level security;
 
 -- Lectura general para usuarios autenticados
 create policy "comercio lectura" on comercio for select using (es_usuario());
-create policy "perfil propio o admin" on perfiles for select using (id = auth.uid() or es_admin());
+create policy "perfiles lectura" on perfiles for select using (es_usuario());
 create policy "categorias lectura" on categorias for select using (es_usuario());
 create policy "proveedores lectura" on proveedores for select using (es_usuario());
 create policy "clientes lectura" on clientes for select using (es_usuario());
